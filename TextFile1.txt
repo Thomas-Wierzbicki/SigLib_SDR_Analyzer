@@ -1,0 +1,98 @@
+void CALLBACK AudioWorker::waveInProc(HWAVEIN hwi, UINT uMsg, DWORD_PTR dwInstance, DWORD_PTR dwParam1, DWORD_PTR dwParam2) {
+    AudioWorker* worker = (AudioWorker*)dwInstance;
+    if (!worker->isRunning || uMsg != WIM_DATA) return;
+
+    bool isFilterActive = worker->property("isFilterActive").toBool();
+    if (!worker->property("isFilterActive").isValid()) isFilterActive = true;
+
+    bool isSquelchActive = worker->property("isSquelchActive").toBool();
+    if (!worker->property("isSquelchActive").isValid()) isSquelchActive = true;
+
+    int squelchSliderValue = worker->property("squelchThreshold").toInt();
+    if (!worker->property("squelchThreshold").isValid()) squelchSliderValue = 20;
+
+    // Squelch-Schwellenwert kalibrieren
+    double squelchThreshold = (double)squelchSliderValue / 1000.0;
+
+    WAVEHDR* pWaveHdr = (WAVEHDR*)dwParam1;
+    // FIX: Wir prüfen nur, ob Windows überhaupt Daten geliefert hat (> 0 Bytes)
+    if (pWaveHdr && pWaveHdr->dwBytesRecorded > 0) {
+        short* pRawSamples = (short*)pWaveHdr->lpData;
+
+        // Audiodaten normieren (-1.0 bis +1.0) für den SigLib-Kern
+        for (int i = 0; i < 1024; i++) {
+            worker->pInputBuffer[i] = (SLData_t)pRawSamples[i] / 32768.0;
+        }
+
+        // 1. Grafik- & Mess-FFT berechnen
+        SDA_Copy(worker->pInputBuffer, worker->pRealData, 1024);
+        SDA_Zeros(worker->pImagData, 1024);
+        SDA_Rfft(worker->pRealData, worker->pImagData, worker->pFFTCoeffs, SIGLIB_NULL_FIX_DATA_PTR, 1024, 10);
+        SDA_Magnitude(worker->pRealData, worker->pImagData, worker->pResults, 512);
+
+        // 2. Raumenergie messen
+        double roomEnergy = 0.0;
+        for (int i = 0; i < 512; i++) {
+            roomEnergy += (double)worker->pResults[i];
+        }
+        roomEnergy /= 512.0;
+
+        // 3. DTMF-Puffer vorbereiten
+        SLData_t* pDtmfBuffer = SUF_VectorArrayAllocate(1024);
+        SDA_Copy(worker->pInputBuffer, pDtmfBuffer, 1024);
+
+        // 4. Tiefpass-Filter anwenden (Kappt den 2,5-kHz-Störberg)
+        if (isFilterActive) {
+            SLData_t* pTmpReal = SUF_VectorArrayAllocate(1024);
+            SLData_t* pTmpImag = SUF_VectorArrayAllocate(1024);
+            SDA_Copy(pDtmfBuffer, pTmpReal, 1024);
+            SDA_Zeros(pTmpImag, 1024);
+            SDA_Rfft(pTmpReal, pTmpImag, worker->pFFTCoeffs, SIGLIB_NULL_FIX_DATA_PTR, 1024, 10);
+
+            // Alles über 1650 Hz nullen (Index 212 bei 1024er FFT)
+            for (int i = 212; i < 512; i++) {
+                pTmpReal[i] = 0.0;
+                pTmpImag[i] = 0.0;
+            }
+
+            SDA_Cifft(pTmpReal, pTmpImag, worker->pFFTCoeffs, SIGLIB_NULL_FIX_DATA_PTR, 1024, 10);
+            SDA_Copy(pTmpReal, pDtmfBuffer, 1024);
+
+            SUF_MemoryFree(pTmpReal);
+            SUF_MemoryFree(pTmpImag);
+        }
+
+        // 5. Squelch-Rauschsperre anwenden
+        if (isSquelchActive && (roomEnergy < squelchThreshold)) {
+            SDA_Zeros(pDtmfBuffer, 1024);
+        }
+
+        // 6. SigLib DTMF-Detektor mit normiertem Festwert ausführen
+        SLStatus_t KeyCode = SDA_DtmfDetectAndValidate(
+            pDtmfBuffer, 0.05, &worker->previousKeyCode,
+            &worker->keyCodeLength, &worker->keyCodeRegistered, 1024
+        );
+        SUF_MemoryFree(pDtmfBuffer);
+
+        if (KeyCode != SIGLIB_NO_SIGNAL_PRESENT && KeyCode != SIGLIB_NO_DTMF_SIGNAL && KeyCode != SIGLIB_DTMF_CONTINUATION) {
+            char asciiChar = (char)SUF_KeyCodeToAscii(KeyCode);
+            emit worker->dtmfDetected(asciiChar);
+        }
+
+        // 7. Daten an das GUI-Diagramm schießen
+        QVector<double> freqs(512), amplitudes(512);
+        for (int i = 0; i < 512; i++) {
+            freqs[i] = i * (8000.0 / 1024);
+            // Multiplikator, damit die normierte Kurve auf dem Bildschirm gut sichtbar hochschlägt
+            amplitudes[i] = (double)worker->pResults[i] * 100.0;
+        }
+        emit worker->fftDataReady(freqs, amplitudes);
+    }
+
+    // Puffer wieder an Windows übergeben
+    if (worker->isRunning && worker->hWaveIn) {
+        waveInUnprepareHeader(worker->hWaveIn, pWaveHdr, sizeof(WAVEHDR));
+        waveInPrepareHeader(worker->hWaveIn, pWaveHdr, sizeof(WAVEHDR));
+        waveInAddBuffer(worker->hWaveIn, pWaveHdr, sizeof(WAVEHDR));
+    }
+}

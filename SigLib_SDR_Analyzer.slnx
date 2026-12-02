@@ -1,0 +1,9 @@
+<Solution>
+  <Configurations>
+    <BuildType Name="Debug" />
+    <BuildType Name="Release" />
+    <BuildType Name="Release_64" />
+    <Platform Name="x64" />
+  </Configurations>
+  <Project Path="SigLib_SDR_Analyzer/SigLib_SDR_Analyzer.vcxproj" Id="ef5ce0e8-3d36-4daf-b984-cfc5677f8115" />
+</Solution>

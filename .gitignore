@@ -1,0 +1,32 @@
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.VC.db
+*.VC.opendb
+*.ipch
+
+# Build-Verzeichnisse
+x64/
+x64_1/
+x86/
+Debug/
+Release/
+build/
+out/
+
+# Compiler-Artefakte
+*.obj
+*.pdb
+*.ilk
+*.tlog
+*.exe
+*.pch
+*.idb
+*.log
+
+# Temporäre Dateien
+*.tmp
+*.bak
+
